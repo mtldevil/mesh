@@ -159,9 +159,16 @@ function openListen(mode) {
   startListening();
 }
 function closeListen() {
-  if (listenSession?.stream) listenSession.stream.getTracks().forEach((t) => t.stop());
-  if (listenSession?.raf) cancelAnimationFrame(listenSession.raf);
+  const sess = listenSession;
   listenSession = null;
+  if (sess) {
+    if (sess.stopTimer) clearTimeout(sess.stopTimer);
+    if (sess.raf) cancelAnimationFrame(sess.raf);
+    try { if (sess.proc) sess.proc.disconnect(); } catch {}
+    try { if (sess.sink) sess.sink.disconnect(); } catch {}
+    if (sess.actx) sess.actx.close().catch(() => {});
+    if (sess.stream) sess.stream.getTracks().forEach((t) => t.stop());
+  }
   $("listen-sheet").hidden = true;
 }
 async function startListening() {
@@ -169,13 +176,19 @@ async function startListening() {
   try {
     stream = await navigator.mediaDevices.getUserMedia({ audio: true });
   } catch {
+    if (!listenSession) return;
     $("listen-status").textContent = "Microphone access was denied. You can still search for a song instead.";
     return;
   }
+  // The user may have hit Cancel while the permission prompt was open.
+  if (!listenSession) { stream.getTracks().forEach((t) => t.stop()); return; }
   listenSession.stream = stream;
-  // Live waveform.
+  // Live waveform + raw PCM capture. AudD rejects the WebM/Opus clips
+  // MediaRecorder produces in Chrome and Android, so we capture PCM and
+  // encode a 16 kHz mono WAV, which AudD always accepts.
   try {
     const actx = new (window.AudioContext || window.webkitAudioContext)();
+    if (actx.resume) actx.resume().catch(() => {});
     const src = actx.createMediaStreamSource(stream);
     const analyser = actx.createAnalyser();
     analyser.fftSize = 256;
@@ -197,56 +210,120 @@ async function startListening() {
       listenSession.raf = requestAnimationFrame(draw);
     };
     draw();
-  } catch { /* waveform is decoration; recognition still works */ }
-
-  const mime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus") ? "audio/webm;codecs=opus" : undefined;
-  const rec = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
-  const chunks = [];
-  rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
-  rec.onstop = async () => {
-    if (listenSession?.raf) cancelAnimationFrame(listenSession.raf);
-    if (listenSession?.actx) listenSession.actx.close().catch(() => {});
-    stream.getTracks().forEach((t) => t.stop());
-    $("listen-status").textContent = "Identifying…";
-    const blob = new Blob(chunks, { type: rec.mimeType || "audio/webm" });
-    const form = new FormData();
-    form.append("file", blob, "clip.webm");
-    let res;
-    try {
-      const r = await fetch("/api/recognize", { method: "POST", body: form });
-      res = await r.json();
-    } catch {
-      res = { ok: false, reason: "recognition_error" };
-    }
+    // ScriptProcessor is deprecated but works in every browser, including
+    // Safari, which is what matters for a 7-second capture. It only fires
+    // while connected downstream, so it feeds a zero-gain sink.
+    const proc = actx.createScriptProcessor(4096, 1, 1);
+    const sink = actx.createGain();
+    sink.gain.value = 0;
+    const chunks = [];
+    proc.onaudioprocess = (e) => {
+      if (!listenSession) return;
+      chunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
+    };
+    src.connect(proc);
+    proc.connect(sink);
+    sink.connect(actx.destination);
+    listenSession.proc = proc;
+    listenSession.sink = sink;
+    listenSession.chunks = chunks;
+    listenSession.sampleRate = actx.sampleRate;
+  } catch {
     if (!listenSession) return;
-    if (res.reason === "not_configured") {
-      $("listen-status").textContent = "Recognition isn't set up on this server yet (no AudD key). Search for the song instead.";
-      return;
-    }
-    if (!res.ok || !res.match) {
-      $("listen-status").textContent = res.reason === "no_match"
-        ? "Couldn't identify that song — try holding the phone closer to a speaker, or search instead."
-        : "Recognition failed — check your connection and try again, or search instead.";
-      return;
-    }
-    const m = res.match;
-    listenSession.match = m;
-    $("listen-artwork").src = m.artwork || "";
-    $("listen-track").textContent = m.title;
-    $("listen-artist").textContent = m.artist + (m.album ? ` · ${m.album}` : "");
-    $("listen-heardat").textContent = m.timecode ? `Heard at ${m.timecode} in the song` : "";
-    $("listen-result").hidden = false;
-    $("listen-status").textContent = listenSession.mode === "join"
-      ? "Found it. Tap below to join the room playing this song."
-      : "Found it. Tap play to start the room in sync.";
-    const btn = $("btn-listen-play");
-    btn.textContent = listenSession.mode === "join" ? "🎧 Join room in sync" : "▶ Play in sync";
-    btn.hidden = false;
-  };
-  rec.start();
-  setTimeout(() => { if (rec.state !== "inactive") rec.stop(); }, 7000);
+    $("listen-status").textContent = "Couldn't start the microphone on this device. Search for the song instead.";
+    return;
+  }
+  listenSession.stopTimer = setTimeout(() => finishListening(), 7000);
 }
-
+function encodeWav(chunks, sampleRate, targetRate) {
+  let total = 0;
+  for (const c of chunks) total += c.length;
+  const pcm = new Float32Array(total);
+  let off = 0;
+  for (const c of chunks) { pcm.set(c, off); off += c.length; }
+  // Resample to targetRate with linear interpolation.
+  const ratio = sampleRate / targetRate;
+  const outLen = Math.floor(total / ratio);
+  const data = new Int16Array(outLen);
+  for (let i = 0; i < outLen; i++) {
+    const pos = i * ratio;
+    const i0 = Math.floor(pos);
+    const i1 = Math.min(i0 + 1, total - 1);
+    const frac = pos - i0;
+    const v = pcm[i0] * (1 - frac) + pcm[i1] * frac;
+    data[i] = Math.max(-1, Math.min(1, v)) * 32767;
+  }
+  const buffer = new ArrayBuffer(44 + data.length * 2);
+  const view = new DataView(buffer);
+  const writeStr = (o, s) => { for (let i = 0; i < s.length; i++) view.setUint8(o + i, s.charCodeAt(i)); };
+  writeStr(0, "RIFF");
+  view.setUint32(4, 36 + data.length * 2, true);
+  writeStr(8, "WAVE");
+  writeStr(12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, targetRate, true);
+  view.setUint32(28, targetRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, "data");
+  view.setUint32(40, data.length * 2, true);
+  for (let i = 0; i < data.length; i++) view.setInt16(44 + i * 2, data[i], true);
+  return new Blob([buffer], { type: "audio/wav" });
+}
+async function finishListening() {
+  const sess = listenSession;
+  if (!sess) return;
+  if (sess.stopTimer) clearTimeout(sess.stopTimer);
+  if (sess.raf) cancelAnimationFrame(sess.raf);
+  try { if (sess.proc) sess.proc.disconnect(); } catch {}
+  try { if (sess.sink) sess.sink.disconnect(); } catch {}
+  if (sess.actx) sess.actx.close().catch(() => {});
+  if (sess.stream) sess.stream.getTracks().forEach((t) => t.stop());
+  const chunks = sess.chunks || [];
+  let samples = 0;
+  for (const c of chunks) samples += c.length;
+  if (samples < (sess.sampleRate || 44100)) {
+    $("listen-status").textContent = "No audio was captured — check the microphone and try again, or search instead.";
+    return;
+  }
+  $("listen-status").textContent = "Identifying…";
+  const wav = encodeWav(chunks, sess.sampleRate || 44100, 16000);
+  const form = new FormData();
+  form.append("file", wav, "clip.wav");
+  let res;
+  try {
+    const r = await fetch("/api/recognize", { method: "POST", body: form });
+    res = await r.json();
+  } catch {
+    res = { ok: false, reason: "recognition_error" };
+  }
+  if (!listenSession) return;
+  if (res.reason === "not_configured") {
+    $("listen-status").textContent = "Recognition isn't set up on this server yet (no AudD key). Search for the song instead.";
+    return;
+  }
+  if (!res.ok || !res.match) {
+    $("listen-status").textContent = res.reason === "no_match"
+      ? "Couldn't identify that song — try holding the phone closer to a speaker, or search instead."
+      : `Recognition failed${res.detail ? ` (${res.detail})` : ""} — check your connection and try again, or search instead.`;
+    return;
+  }
+  const m = res.match;
+  listenSession.match = m;
+  $("listen-artwork").src = m.artwork || "";
+  $("listen-track").textContent = m.title;
+  $("listen-artist").textContent = m.artist + (m.album ? ` · ${m.album}` : "");
+  $("listen-heardat").textContent = m.timecode ? `Heard at ${m.timecode} in the song` : "";
+  $("listen-result").hidden = false;
+  $("listen-status").textContent = listenSession.mode === "join"
+    ? "Found it. Tap below to join the room playing this song."
+    : "Found it. Tap play to start the room in sync.";
+  const btn = $("btn-listen-play");
+  btn.textContent = listenSession.mode === "join" ? "🎧 Join room in sync" : "▶ Play in sync";
+  btn.hidden = false;
+}
 async function resolvePlayableTrack(match) {
   if (match.previewUrl) {
     return {
