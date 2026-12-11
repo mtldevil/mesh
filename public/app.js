@@ -39,6 +39,22 @@ function timeAgo(ts) {
 }
 function esc(s) { return String(s ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
 
+// Placeholder art for tracks with no artwork (and before anything plays).
+const PLACEHOLDER_ART = "data:image/svg+xml," + encodeURIComponent(
+  `<svg xmlns="http://www.w3.org/2000/svg" width="600" height="600">` +
+  `<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">` +
+  `<stop offset="0" stop-color="#7c5cff"/><stop offset="1" stop-color="#ff5c8a"/></linearGradient></defs>` +
+  `<rect width="600" height="600" fill="url(#g)"/>` +
+  `<circle cx="300" cy="300" r="180" fill="#ffffff" fill-opacity="0.12"/>` +
+  `<text x="300" y="390" font-size="250" text-anchor="middle" fill="#ffffff" fill-opacity="0.9" font-family="sans-serif">♪</text></svg>`
+);
+window.MESH_PLACEHOLDER = PLACEHOLDER_ART;
+function setArtwork(img, url) {
+  if (!img) return;
+  img.onerror = () => { if (img.src !== PLACEHOLDER_ART) img.src = PLACEHOLDER_ART; };
+  img.src = url || PLACEHOLDER_ART;
+}
+
 // ---------- api ----------
 async function api(path, opts = {}) {
   const headers = { "Content-Type": "application/json", ...(opts.headers || {}) };
@@ -137,7 +153,7 @@ function bindSearch(input, resultsEl, onPick) {
           return;
         }
         resultsEl.innerHTML = tracks.map((t, i) => `<button class="result-item" data-i="${i}">
-          <img src="${esc(t.artwork)}" alt="" loading="lazy">
+          <img src="${esc(t.artwork || PLACEHOLDER_ART)}" onerror="this.onerror=null;this.src=window.MESH_PLACEHOLDER" alt="" loading="lazy">
           <span><span class="t">${esc(t.title)}</span><br><span class="a">${esc(t.artist)} · ${esc(t.album)}</span></span>
           <span class="prev">30s preview</span>
         </button>`).join("");
@@ -312,7 +328,7 @@ async function finishListening() {
   }
   const m = res.match;
   listenSession.match = m;
-  $("listen-artwork").src = m.artwork || "";
+  setArtwork($("listen-artwork"), m.artwork);
   $("listen-track").textContent = m.title;
   $("listen-artist").textContent = m.artist + (m.album ? ` · ${m.album}` : "");
   $("listen-heardat").textContent = m.timecode ? `Heard at ${m.timecode} in the song` : "";
@@ -477,8 +493,8 @@ function renderRoom() {
   // Now playing.
   if (np) {
     const t = np.track;
-    $("np-artwork").src = t.artwork || "";
-    $("tv-artwork").src = t.artwork || "";
+    setArtwork($("np-artwork"), t.artwork);
+    setArtwork($("tv-artwork"), t.artwork);
     $("np-title").textContent = t.title;
     $("np-artist").textContent = `${t.artist}${t.album ? " · " + t.album : ""}`;
     $("tv-title").textContent = t.title;
@@ -491,8 +507,8 @@ function renderRoom() {
     $("tv-btn-pause").hidden = !!np.paused;
     $("tv-btn-resume").hidden = !np.paused;
   } else {
-    $("np-artwork").src = "";
-    $("tv-artwork").src = "";
+    setArtwork($("np-artwork"), "");
+    setArtwork($("tv-artwork"), "");
     $("np-title").textContent = "Nothing playing yet";
     $("np-artist").textContent = "Add a track below, or tap play on a queued song.";
     $("tv-title").textContent = "Nothing playing yet";
@@ -545,7 +561,7 @@ function renderRoom() {
           </span>`;
         }
         return `<div class="queue-item ${t.trackId === playingId ? "playing" : ""}">
-          <img src="${esc(t.artwork)}" alt="" loading="lazy">
+          <img src="${esc(t.artwork || PLACEHOLDER_ART)}" onerror="this.onerror=null;this.src=window.MESH_PLACEHOLDER" alt="" loading="lazy">
           <span><span class="t">${esc(t.title)}</span><br><span class="a">${esc(t.artist)}</span></span>${acts}
         </div>`;
       }).join("");
@@ -633,49 +649,32 @@ function startDriftTimer() {
 }
 
 // ---------- TV / display mode ----------
-let viz = { raf: null, analyser: null, actx: null, source: null, procedural: false, zeroSince: 0 };
+// The visualizer is purely procedural and never touches the <audio> element.
+// Routing the element through Web Audio silences cross-origin previews:
+// iTunes/Spotify previews do not expose CORS audio data, so once the
+// element was routed through an analyser the sound cut out when entering
+// display mode and never came back. The bars below are driven by the
+// shared playback position instead, so they stay in sync with the music
+// and entering or leaving display mode cannot interrupt playback.
+let viz = { raf: null, resizeBound: false };
 function startVisualizer() {
   const canvas = $("tv-visualizer");
   const ctx = canvas.getContext("2d");
   const resize = () => { canvas.width = canvas.clientWidth; canvas.height = canvas.clientHeight; };
   resize();
-  window.addEventListener("resize", resize);
-  try {
-    if (!viz.actx) {
-      viz.actx = new (window.AudioContext || window.webkitAudioContext)();
-      viz.source = viz.actx.createMediaElementSource(audio);
-      viz.analyser = viz.actx.createAnalyser();
-      viz.analyser.fftSize = 256;
-      viz.source.connect(viz.analyser);
-      viz.analyser.connect(viz.actx.destination);
-    }
-    if (viz.actx.state === "suspended") viz.actx.resume().catch(() => {});
-  } catch {
-    viz.procedural = true; // iTunes previews do not expose CORS audio data; fall back to a beat-synced show.
+  if (!viz.resizeBound) {
+    window.addEventListener("resize", resize);
+    viz.resizeBound = true;
   }
-  const data = new Uint8Array(viz.analyser ? viz.analyser.frequencyBinCount : 64);
   const draw = () => {
     if ($("view-tv").hidden) return;
     const w = canvas.width, h = canvas.height;
     ctx.clearRect(0, 0, w, h);
-    let bands = null;
-    if (viz.analyser && !viz.procedural) {
-      viz.analyser.getByteFrequencyData(data);
-      const allZero = data.every((v) => v === 0);
-      if (allZero && !audio.paused) {
-        if (!viz.zeroSince) viz.zeroSince = Date.now();
-        if (Date.now() - viz.zeroSince > 2000) viz.procedural = true;
-      } else viz.zeroSince = 0;
-      if (!viz.procedural) bands = Array.from(data);
-    }
-    if (viz.procedural || !bands) {
-      // Beat-synced procedural show driven by the shared playback position.
-      const t = expectedPosition();
-      bands = Array.from({ length: 64 }, (_, i) => {
-        const beat = Math.max(0, Math.sin(t * 4 - i * 0.25));
-        return Math.floor(30 + beat * 180 * (1 - i / 90) + Math.random() * 12);
-      });
-    }
+    const t = expectedPosition();
+    const bands = Array.from({ length: 64 }, (_, i) => {
+      const beat = Math.max(0, Math.sin(t * 4 - i * 0.25));
+      return Math.floor(30 + beat * 180 * (1 - i / 90) + Math.random() * 12);
+    });
     const bw = w / bands.length;
     for (let i = 0; i < bands.length; i++) {
       const v = bands[i] / 255;
@@ -692,9 +691,11 @@ function stopVisualizer() {
   if (viz.raf) cancelAnimationFrame(viz.raf);
   viz.raf = null;
 }
-
 // ---------- wire up ----------
 $("my-nickname").textContent = myNickname;
+setArtwork($("np-artwork"), "");
+setArtwork($("tv-artwork"), "");
+setArtwork($("listen-artwork"), "");
 $("btn-new-nickname").addEventListener("click", () => {
   myNickname = genNickname();
   localStorage.setItem("mesh_nickname", myNickname);
@@ -727,9 +728,8 @@ $("btn-copy-link").addEventListener("click", async () => {
 $("btn-tv-mode").addEventListener("click", () => {
   showView("tv");
   $("view-tv").dataset.theme = localStorage.getItem("mesh_tv_theme") || "neon";
-  $("view-tv").dataset.layout = localStorage.getItem("mesh_tv_layout") || "stage";
   $("tv-theme-select").value = $("view-tv").dataset.theme;
-  $("tv-layout-select").value = $("view-tv").dataset.layout;
+  setTvLayout(localStorage.getItem("mesh_tv_layout") || "stage");
   startVisualizer();
 });
 $("btn-tv-exit").addEventListener("click", () => { stopVisualizer(); showView("room"); });
@@ -737,9 +737,17 @@ $("tv-theme-select").addEventListener("change", (e) => {
   $("view-tv").dataset.theme = e.target.value;
   localStorage.setItem("mesh_tv_theme", e.target.value);
 });
-$("tv-layout-select").addEventListener("change", (e) => {
-  $("view-tv").dataset.layout = e.target.value;
-  localStorage.setItem("mesh_tv_layout", e.target.value);
+const TV_LAYOUTS = ["stage", "split", "minimal"];
+function setTvLayout(layout) {
+  if (!TV_LAYOUTS.includes(layout)) layout = "stage";
+  $("view-tv").dataset.layout = layout;
+  $("tv-layout-select").value = layout;
+  localStorage.setItem("mesh_tv_layout", layout);
+}
+$("tv-layout-select").addEventListener("change", (e) => setTvLayout(e.target.value));
+$("btn-tv-layout").addEventListener("click", () => {
+  const cur = $("view-tv").dataset.layout || "stage";
+  setTvLayout(TV_LAYOUTS[(TV_LAYOUTS.indexOf(cur) + 1) % TV_LAYOUTS.length]);
 });
 const pauseRoom = () => { if (room) api(`/api/rooms/${room.code}/pause`, { method: "POST" }); };
 const resumeRoom = () => { if (room) api(`/api/rooms/${room.code}/resume`, { method: "POST" }); };

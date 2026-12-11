@@ -189,7 +189,7 @@ input:focus { border-color: var(--accent); }
 .view.tv[data-theme="midnight"] { background: #05050c; }
 .view.tv[data-theme="forest"] { background: linear-gradient(135deg, #07130c, #14532d); }
 .view.tv[data-layout="split"] .tv-main { display: grid; grid-template-columns: 1fr 1fr; }
-.view.tv[data-layout="minimal"] .tv-side, .view.tv[data-layout="minimal"] .tv-themes { display: none; }
+.view.tv[data-layout="minimal"] .tv-side { display: none; }
 .view.tv[data-layout="minimal"] .tv-main { justify-content: center; text-align: center; }
 
 @media (max-width: 560px) {
