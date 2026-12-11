@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>MESH — synced party rooms</title>
+<link rel="stylesheet" href="/styles.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+</head>
+<body>
+<audio id="audio" preload="auto" playsinline></audio>
+<div id="toast" class="toast" hidden></div>
+
+<!-- ============ LOBBY ============ -->
+<main id="view-lobby" class="view">
+  <header class="hero">
+    <div class="logo">MESH</div>
+    <p class="tagline">Make Every Speaker Harmonize</p>
+    <p class="sub">One song. Every phone. Perfectly in sync.</p>
+    <div class="me-card">
+      <span class="me-label">You are</span>
+      <span id="my-nickname" class="me-nick">…</span>
+      <button id="btn-new-nickname" class="btn ghost small" type="button">↻ new name</button>
+    </div>
+  </header>
+
+  <section class="panel">
+    <h2>Start a room</h2>
+    <div class="btn-row">
+      <button id="btn-listen-start" class="btn primary big" type="button">🎙️ Listen &amp; start</button>
+      <button id="btn-search-start" class="btn big" type="button">🔍 Search a song</button>
+    </div>
+    <p class="hint">Listen identifies the music playing around you. Search starts any song as speaker one.</p>
+    <div id="search-panel" class="search-panel" hidden>
+      <input id="search-input" type="search" placeholder="Search artist or song…" autocomplete="off">
+      <div id="search-results" class="results"></div>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>Join a room</h2>
+    <div class="join-row">
+      <input id="join-code-input" type="text" placeholder="Room code, e.g. K7Q2XA" autocomplete="off" maxlength="6">
+      <button id="btn-join-code" class="btn" type="button">Join</button>
+    </div>
+    <button id="btn-listen-join" class="btn ghost" type="button">🎧 Join by listening — hear the room, jump in sync</button>
+    <div id="rooms-list" class="rooms"></div>
+  </section>
+
+  <section class="panel">
+    <h2>Recently played</h2>
+    <div id="history-list" class="history"></div>
+  </section>
+
+  <footer class="foot">
+    <p>Tracks play as 30-second previews. Full songs link out to Apple Music.</p>
+    <p>Rooms stay live while people are in them. A room with nobody in it ends after 30 quiet minutes.</p>
+  </footer>
+</main>
+
+<!-- ============ ROOM ============ -->
+<main id="view-room" class="view" hidden>
+  <header class="room-head">
+    <button id="btn-leave" class="btn ghost small" type="button">← Leave</button>
+    <div class="room-title">
+      <h1 id="room-name">Room</h1>
+      <span id="room-status" class="pill live">LIVE</span>
+    </div>
+    <button id="btn-tv-mode" class="btn ghost small" type="button">📺 Display mode</button>
+  </header>
+
+  <section class="now-playing panel">
+    <img id="np-artwork" class="np-art" src="" alt="Album art">
+    <div class="np-info">
+      <div id="np-title" class="np-title">Nothing playing yet</div>
+      <div id="np-artist" class="np-artist">Add a track below, or tap play on a queued song.</div>
+      <div id="np-heardat" class="np-heardat" hidden></div>
+      <div class="progress"><div id="np-progress-fill" class="progress-fill"></div></div>
+      <div id="np-time" class="np-time">0:00 / 0:30 · preview</div>
+      <div class="np-controls">
+        <button id="btn-pause" class="btn host-only" type="button">⏸ Pause</button>
+        <button id="btn-resume" class="btn host-only" type="button" hidden>▶ Resume</button>
+        <button id="btn-skip" class="btn host-only" type="button">⏭ Skip</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel share-panel">
+    <h2>Invite speakers</h2>
+    <div class="share-grid">
+      <div id="share-qr" class="qr"></div>
+      <div class="share-side">
+        <div class="room-code-big" id="share-code">······</div>
+        <div id="share-link-text" class="share-link"></div>
+        <button id="btn-copy-link" class="btn small" type="button">Copy invite link</button>
+        <p class="hint">Anyone with the link, the code, or the QR joins as a speaker.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>Speakers <span id="member-count" class="count"></span></h2>
+    <div id="members-list" class="members"></div>
+  </section>
+
+  <section class="panel">
+    <h2>Up next</h2>
+    <div id="queue-list" class="queue"></div>
+    <div class="queue-add">
+      <input id="queue-search-input" type="search" placeholder="Add a song to the queue…" autocomplete="off">
+      <div id="queue-search-results" class="results"></div>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>Room history</h2>
+    <div id="room-history" class="history"></div>
+  </section>
+
+  <button id="btn-end-room" class="btn danger host-only" type="button">End room</button>
+</main>
+
+<!-- ============ TV / DISPLAY MODE ============ -->
+<main id="view-tv" class="view tv" hidden>
+  <canvas id="tv-visualizer"></canvas>
+  <div class="tv-content">
+    <div class="tv-top">
+      <div class="tv-room"><span id="tv-room-name">Room</span> · <span id="tv-room-code"></span></div>
+      <button id="btn-tv-exit" class="btn ghost small" type="button">✕ Exit display mode</button>
+    </div>
+    <div class="tv-main">
+      <img id="tv-artwork" class="tv-art" src="" alt="Album art">
+      <div class="tv-info">
+        <div id="tv-title" class="tv-title">Nothing playing yet</div>
+        <div id="tv-artist" class="tv-artist"></div>
+        <div class="tv-playbar">
+          <button id="tv-btn-pause" class="btn host-only" type="button">⏸</button>
+          <button id="tv-btn-resume" class="btn host-only" type="button" hidden>▶</button>
+          <button id="tv-btn-skip" class="btn host-only" type="button">⏭</button>
+        </div>
+        <div class="progress"><div id="tv-progress-fill" class="progress-fill"></div></div>
+      </div>
+      <aside class="tv-side">
+        <div id="tv-qr" class="qr"></div>
+        <div class="tv-code" id="tv-code-big">······</div>
+        <div class="tv-members-title">Speakers · <span id="tv-member-count"></span></div>
+        <div id="tv-members" class="tv-members"></div>
+      </aside>
+    </div>
+    <div class="tv-themes">
+      <label>Theme
+        <select id="tv-theme-select">
+          <option value="neon">Neon</option>
+          <option value="sunset">Sunset</option>
+          <option value="midnight">Midnight</option>
+          <option value="forest">Forest</option>
+        </select>
+      </label>
+      <label>Layout
+        <select id="tv-layout-select">
+          <option value="stage">Stage</option>
+          <option value="split">Split</option>
+          <option value="minimal">Minimal</option>
+        </select>
+      </label>
+    </div>
+  </div>
+</main>
+
+<!-- ============ LISTEN SHEET ============ -->
+<div id="listen-sheet" class="sheet" hidden>
+  <div class="sheet-card">
+    <h2 id="listen-title">Listening…</h2>
+    <canvas id="listen-canvas" width="320" height="80"></canvas>
+    <p id="listen-status" class="hint">Hold your phone near the music. Sampling 7 seconds.</p>
+    <div id="listen-result" class="listen-result" hidden>
+      <img id="listen-artwork" class="lr-art" src="" alt="Album art">
+      <div>
+        <div id="listen-track" class="lr-title"></div>
+        <div id="listen-artist" class="lr-artist"></div>
+        <div id="listen-heardat" class="lr-heardat"></div>
+      </div>
+    </div>
+    <div class="btn-row">
+      <button id="btn-listen-play" class="btn primary" type="button" hidden>▶ Play in sync</button>
+      <button id="btn-listen-close" class="btn ghost" type="button">Cancel</button>
+    </div>
+  </div>
+</div>
+
+<script src="/app.js"></script>
+</body>
+</html>
