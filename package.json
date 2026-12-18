@@ -1,1 +1,20 @@
-{"dependencies":{"express":"^4.21.2","multer":"^2.0.1","undici":"^8.14.1","ws":"^8.18.0"},"description":"MESH — multi-device synced music party rooms. Hosts start a room by listening to music or searching, everyone joins as a speaker in perfect sync.","engines":{"node":">=22"},"license":"MIT","main":"server.js","name":"mesh","scripts":{"start":"node server.js"},"version":"1.0.0"}
+{
+  "dependencies": {
+    "express": "^4.21.2",
+    "multer": "^2.0.1",
+    "undici": "^8.14.1",
+    "ws": "^8.18.0"
+  },
+  "description": "MESH \u2014 multi-device synced music party rooms with full-song YouTube/Audius playback, direct QR room links, and preview fallbacks.",
+  "engines": {
+    "node": ">=22"
+  },
+  "license": "MIT",
+  "main": "server.js",
+  "name": "mesh",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test/smoke.mjs"
+  },
+  "version": "1.1.0"
+}

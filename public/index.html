@@ -3,6 +3,8 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="theme-color" content="#0b0b14">
+<!--MESH_META-->
 <title>MESH — synced party rooms</title>
 <link rel="stylesheet" href="/styles.css">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
@@ -32,7 +34,7 @@
     </div>
     <p class="hint">Listen identifies the music playing around you. Search starts any song as speaker one.</p>
     <div id="search-panel" class="search-panel" hidden>
-      <input id="search-input" type="search" placeholder="Search artist or song…" autocomplete="off">
+      <input id="search-input" type="search" placeholder="Search artist or song, or paste a YouTube link…" autocomplete="off">
       <div id="search-results" class="results"></div>
     </div>
   </section>
@@ -40,10 +42,11 @@
   <section class="panel">
     <h2>Join a room</h2>
     <div class="join-row">
-      <input id="join-code-input" type="text" placeholder="Room code, e.g. K7Q2XA" autocomplete="off" maxlength="6">
+      <input id="join-code-input" type="text" placeholder="Room code or invite link" autocomplete="off">
       <button id="btn-join-code" class="btn" type="button">Join</button>
     </div>
     <button id="btn-listen-join" class="btn ghost" type="button">🎧 Join by listening — hear the room, jump in sync</button>
+    <input id="room-filter-input" type="search" placeholder="Find an active room, host, or song…" autocomplete="off">
     <div id="rooms-list" class="rooms"></div>
   </section>
 
@@ -53,8 +56,8 @@
   </section>
 
   <footer class="foot">
-    <p>Tracks play as 30-second previews. Full songs link out to Apple Music.</p>
-    <p>Rooms stay live while people are in them. A room with nobody in it ends after 30 quiet minutes.</p>
+    <p>Full songs stream through YouTube or Audius when a matching source is available; otherwise MESH falls back to a 30-second preview.</p>
+    <p>Invite links and QR codes open the room directly in any browser — no MESH account or app install needed.</p>
   </footer>
 </main>
 
@@ -74,9 +77,10 @@
     <div class="np-info">
       <div id="np-title" class="np-title">Nothing playing yet</div>
       <div id="np-artist" class="np-artist">Add a track below, or tap play on a queued song.</div>
+      <div id="np-source" class="np-source"></div>
       <div id="np-heardat" class="np-heardat" hidden></div>
       <div class="progress"><div id="np-progress-fill" class="progress-fill"></div></div>
-      <div id="np-time" class="np-time">0:00 / 0:30 · preview</div>
+      <div id="np-time" class="np-time">0:00 / 0:00</div>
       <div class="np-controls">
         <button id="btn-pause" class="btn host-only" type="button">⏸ Pause</button>
         <button id="btn-resume" class="btn host-only" type="button" hidden>▶ Resume</button>
@@ -88,12 +92,20 @@
   <section class="panel share-panel">
     <h2>Invite speakers</h2>
     <div class="share-grid">
-      <div id="share-qr" class="qr"></div>
+      <button id="share-qr-button" class="qr-button" type="button" title="Enlarge QR code">
+        <span id="share-qr" class="qr"></span>
+        <span class="qr-caption">Scan to join instantly</span>
+      </button>
       <div class="share-side">
         <div class="room-code-big" id="share-code">······</div>
-        <div id="share-link-text" class="share-link"></div>
-        <button id="btn-copy-link" class="btn small" type="button">Copy invite link</button>
-        <p class="hint">Anyone with the link, the code, or the QR joins as a speaker.</p>
+        <a id="share-link-text" class="share-link" href="#" target="_blank" rel="noopener"></a>
+        <div class="share-actions">
+          <button id="btn-share-room" class="btn primary small" type="button">Share invite</button>
+          <button id="btn-copy-link" class="btn small" type="button">Copy link</button>
+          <button id="btn-copy-code" class="btn small" type="button">Copy code</button>
+          <button id="btn-download-qr" class="btn small" type="button">Download QR</button>
+        </div>
+        <p class="hint">The QR and link open this exact room in any browser and join automatically. Browsers may ask for one tap before sound can start.</p>
       </div>
     </div>
   </section>
@@ -107,7 +119,7 @@
     <h2>Up next</h2>
     <div id="queue-list" class="queue"></div>
     <div class="queue-add">
-      <input id="queue-search-input" type="search" placeholder="Add a song to the queue…" autocomplete="off">
+      <input id="queue-search-input" type="search" placeholder="Add a song or paste a YouTube link…" autocomplete="off">
       <div id="queue-search-results" class="results"></div>
     </div>
   </section>
@@ -142,8 +154,10 @@
         <div class="progress"><div id="tv-progress-fill" class="progress-fill"></div></div>
       </div>
       <aside class="tv-side">
+        <div class="tv-scan">Scan to join this room</div>
         <div id="tv-qr" class="qr"></div>
         <div class="tv-code" id="tv-code-big">······</div>
+        <div id="tv-share-url" class="tv-share-url"></div>
         <div class="tv-members-title">Speakers · <span id="tv-member-count"></span></div>
         <div id="tv-members" class="tv-members"></div>
       </aside>
@@ -167,6 +181,34 @@
     </div>
   </div>
 </main>
+
+<!-- Persistent full-song player. It stays mounted across room/display views
+     so switching modes never reloads or interrupts the YouTube embed. -->
+<section id="yt-dock" class="yt-dock" hidden aria-label="Full-song player">
+  <div class="yt-dock-head">
+    <span id="yt-dock-label">Full song · YouTube</span>
+    <a id="yt-open-link" href="#" target="_blank" rel="noopener">Open source ↗</a>
+  </div>
+  <div id="yt-player" class="yt-player"></div>
+</section>
+
+<button id="sound-gate" class="sound-gate" type="button" hidden>
+  <span class="sound-gate-icon">🔊</span>
+  <span><strong>Tap for sound</strong><small>You’re in the room and synced. Browsers need one tap to unmute.</small></span>
+</button>
+
+<div id="qr-modal" class="sheet" hidden>
+  <div class="sheet-card qr-modal-card">
+    <h2>Scan to join</h2>
+    <div id="qr-modal-code" class="qr qr-large"></div>
+    <div id="qr-modal-room" class="room-code-big"></div>
+    <a id="qr-modal-link" class="share-link" href="#" target="_blank" rel="noopener"></a>
+    <div class="btn-row qr-modal-actions">
+      <button id="btn-qr-modal-share" class="btn primary" type="button">Share invite</button>
+      <button id="btn-qr-modal-close" class="btn ghost" type="button">Close</button>
+    </div>
+  </div>
+</div>
 
 <!-- ============ LISTEN SHEET ============ -->
 <div id="listen-sheet" class="sheet" hidden>
